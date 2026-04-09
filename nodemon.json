@@ -1,0 +1,8 @@
+{
+    "watch": [
+        "*.ts",
+        ".env"
+    ],
+    "ext": "ts,js,json",
+    "exec": "ts-node index.ts"
+}
