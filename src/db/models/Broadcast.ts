@@ -2,16 +2,13 @@ import { Schema, model, Document, Types } from 'mongoose';
 
 export type BroadcastType = 'text' | 'photo' | 'document' | 'audio';
 
-export interface BroadcastItem {
+export interface IBroadcast extends Document {
+  _id: Types.ObjectId;
+  teacherId: Types.ObjectId; // Reference to Teacher
+  groupId: Types.ObjectId; // Reference to Group
   type: BroadcastType;
   textContent?: string;
   fileId?: string;
-}
-
-export interface IBroadcast extends Document {
-  _id: Types.ObjectId;
-  teacherId: number;
-  items: BroadcastItem[];
   sentAt: Date;
   trackingMessageId?: number;
   totalSentCount: number;
@@ -19,17 +16,14 @@ export interface IBroadcast extends Document {
 }
 
 const BroadcastSchema = new Schema<IBroadcast>({
-  teacherId: { type: Number, required: true },
-  items: [
-    {
-      type: { type: String, enum: ['text', 'photo', 'document', 'audio'], required: true },
-      textContent: { type: String },
-      fileId: { type: String },
-    },
-  ],
+  teacherId: { type: Schema.Types.ObjectId, ref: 'Teacher', required: true },
+  groupId: { type: Schema.Types.ObjectId, ref: 'Group', required: true },
+  type: { type: String, enum: ['text', 'photo', 'document', 'audio'], required: true },
+  textContent: { type: String },
+  fileId: { type: String },
   sentAt: { type: Date, default: Date.now },
   trackingMessageId: { type: Number },
-  totalSentCount: { type: Number, required: true, default: 0 },
+  totalSentCount: { type: Number, required: true },
   acknowledgedCount: { type: Number, default: 0 },
 });
 

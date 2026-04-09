@@ -1,10 +1,15 @@
 import { Context, MiddlewareFn } from 'telegraf';
-import { ADMIN_IDS } from '../../config';
+import { Teacher } from '../../db/models/Teacher';
 
 export const adminGuard: MiddlewareFn<Context> = async (ctx, next) => {
-  if (!ctx.from || !ADMIN_IDS.includes(ctx.from.id)) {
+  if (!ctx.from) return;
+
+  const teacher = await Teacher.findOne({ telegramId: ctx.from.id });
+  if (!teacher) {
     await ctx.reply('⛔ Unauthorized. This command is for teachers only.');
     return;
   }
+  
+  ctx.state.teacher = teacher;
   return next();
 };

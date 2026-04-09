@@ -1,9 +1,12 @@
-import { Broadcast, IBroadcast, BroadcastItem } from '../models/Broadcast';
+import { Broadcast, IBroadcast, BroadcastType } from '../models/Broadcast';
 import { Types } from 'mongoose';
 
 interface CreateBroadcastData {
-  teacherId: number;
-  items: BroadcastItem[];
+  teacherId: Types.ObjectId;
+  groupId: Types.ObjectId;
+  type: BroadcastType;
+  textContent?: string;
+  fileId?: string;
   sentAt: Date;
   totalSentCount: number;
 }
@@ -18,7 +21,7 @@ export async function incrementAcknowledgedCount(broadcastId: Types.ObjectId): P
     broadcastId,
     { $inc: { acknowledgedCount: 1 } },
     { new: true }
-  );
+  ).populate(['teacherId', 'groupId']);
 }
 
 export async function updateTrackingMessageId(

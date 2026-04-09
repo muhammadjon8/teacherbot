@@ -1,10 +1,11 @@
 import { Scenes, Telegraf, Context, Markup } from 'telegraf';
 import { Message } from 'telegraf/types';
-import { getAllStudents } from '../../db/services/studentService';
 import { createBroadcast, updateTrackingMessageId } from '../../db/services/broadcastService';
 import { sendBroadcastToStudent } from '../utils/sendBroadcast';
 import { TRACKING_CHANNEL_ID } from '../../config';
-import { BroadcastItem } from '../../db/models/Broadcast';
+import { Group } from '../../db/models/Group';
+import { GroupMembership } from '../../db/models/GroupMembership';
+import { Types } from 'mongoose';
 
 const formatDate = (date: Date) => {
   return new Intl.DateTimeFormat('en-US', {
@@ -17,16 +18,11 @@ const formatDate = (date: Date) => {
   }).format(date);
 };
 
-const escapeHTML = (str: string) => str.replace(/[&<>"']/g, (m) => ({
-  '&': '&amp;',
-  '<': '&lt;',
-  '>': '&gt;',
-  '"': '&quot;',
-  "'": '&#39;'
-})[m] || m);
-
 interface BroadcastWizardState {
-  items: BroadcastItem[];
+  groupId?: string;
+  type?: string;
+  textContent?: string;
+  fileId?: string;
 }
 
 type BroadcastContext = Context & {
@@ -34,93 +30,85 @@ type BroadcastContext = Context & {
   wizard: Scenes.WizardContextWizard<BroadcastContext>;
 };
 
-// Step 1: Initialize collection
 const step1 = new Scenes.WizardScene<BroadcastContext>(
   'broadcast-wizard',
   async (ctx) => {
-    const state = ctx.wizard.state as BroadcastWizardState;
-    state.items = [];
+    const teacher = (ctx.state as any).teacher;
+    if (!teacher) {
+      await ctx.reply('Unauthorized');
+      return ctx.scene.leave();
+    }
     
-    await ctx.reply(
-      '📤 <b>New Multi-Message Broadcast</b>\n\nSend your first message (Text, Photo, PDF, or Audio). You can send multiple messages one by one.',
-      { parse_mode: 'HTML' }
-    );
+    const groups = await Group.find({ teacherId: teacher._id });
+    if (groups.length === 0) {
+      await ctx.reply('You do not have any groups to broadcast to.');
+      return ctx.scene.leave();
+    }
+    
+    const buttons = groups.map((g: any) => [Markup.button.callback(`📁 ${g.name}`, `wizard_group_${g._id}`)]);
+    await ctx.reply('Select a target group:', Markup.inlineKeyboard(buttons));
     return ctx.wizard.next();
   },
-
-  // Step 2: Collect messages
+  
   async (ctx) => {
-    const state = ctx.wizard.state as BroadcastWizardState;
-    
-    // Handle "Finish" callback from Step 2 prompt
     if (ctx.callbackQuery && 'data' in ctx.callbackQuery) {
-      if (ctx.callbackQuery.data === 'finish_collection') {
+      const data = ctx.callbackQuery.data;
+      if (data.startsWith('wizard_group_')) {
+        const groupId = data.replace('wizard_group_', '');
+        const state = ctx.wizard.state as BroadcastWizardState;
+        state.groupId = groupId;
         await ctx.answerCbQuery();
-        if (state.items.length === 0) {
-          await ctx.reply('You haven\'t sent any messages yet! Please send at least one.');
-          return;
-        }
-        
-        // Move to review
-        const students = await getAllStudents();
-        const count = students.length;
-        
-        const firstItem = state.items[0];
-        const preview = firstItem.type === 'text' 
-          ? `"${(firstItem.textContent ?? '').slice(0, 50)}..."` 
-          : `[${firstItem.type}]`;
-        
-        let reviewMsg = `✅ <b>Review Broadcast</b> (${state.items.length} message${state.items.length > 1 ? 's' : ''})\n\n`;
-        reviewMsg += `Preview: ${preview}\n`;
-        if (state.items.length > 1) reviewMsg += `<i>+ ${state.items.length - 1} more</i>\n`;
-        reviewMsg += `\n📨 Ready to send to <b>${count}</b> student(s)?`;
-
-        await ctx.reply(reviewMsg, {
-          parse_mode: 'HTML',
-          ...Markup.inlineKeyboard([
-            [
-              Markup.button.callback('🚀 Confirm & Send', 'confirm_broadcast'),
-              Markup.button.callback('❌ Cancel', 'cancel_broadcast'),
-            ]
-          ])
-        });
+        await ctx.editMessageText('Group selected. Now send the homework/reminder. You can send text, a photo, a PDF/document, or a voice message/audio.');
         return ctx.wizard.next();
       }
+    }
+    await ctx.reply('Please select a group using the buttons above or /cancel.');
+  },
+
+  async (ctx) => {
+    if ((ctx.message as any)?.text === '/cancel') {
+      await ctx.reply('Broadcast cancelled.');
+      return ctx.scene.leave();
     }
 
     const msg = ctx.message as Message;
     if (!msg) return;
 
-    let newItem: BroadcastItem | null = null;
+    const state = ctx.wizard.state as BroadcastWizardState;
 
     if ('text' in msg && msg.text) {
-      newItem = { type: 'text', textContent: msg.text };
+      state.type = 'text';
+      state.textContent = msg.text;
     } else if ('photo' in msg && msg.photo && msg.photo.length > 0) {
-      newItem = { type: 'photo', fileId: msg.photo[msg.photo.length - 1].file_id, textContent: msg.caption };
+      state.type = 'photo';
+      state.fileId = msg.photo[msg.photo.length - 1].file_id;
+      state.textContent = msg.caption;
     } else if ('document' in msg && msg.document) {
-      newItem = { type: 'document', fileId: msg.document.file_id, textContent: msg.caption };
+      state.type = 'document';
+      state.fileId = msg.document.file_id;
+      state.textContent = msg.caption;
     } else if ('audio' in msg && msg.audio) {
-      newItem = { type: 'audio', fileId: msg.audio.file_id, textContent: msg.caption };
+      state.type = 'audio';
+      state.fileId = msg.audio.file_id;
+      state.textContent = msg.caption;
     } else if ('voice' in msg && msg.voice) {
-      newItem = { type: 'audio', fileId: msg.voice.file_id, textContent: msg.caption };
-    }
-
-    if (newItem) {
-      state.items.push(newItem);
-      await ctx.reply(
-        `✅ Message ${state.items.length} received! Send another one, or click finish below.`,
-        Markup.inlineKeyboard([
-          [Markup.button.callback('🏁 Finish & Review', 'finish_collection')]
-        ])
-      );
-      // Stay in this step to collect more
-      return;
+      state.type = 'audio';
+      state.fileId = msg.voice.file_id;
+      state.textContent = msg.caption;
     } else {
       await ctx.reply('❌ Unsupported message type. Please send text, photo, document, or audio.');
+      return;
     }
+
+    const groupMemberships = await GroupMembership.find({ groupId: state.groupId, status: 'approved' });
+    
+    await ctx.reply(`Ready to send this message to ${groupMemberships.length} student(s)?`, Markup.inlineKeyboard([
+      [Markup.button.callback('✅ Yes', 'confirm_broadcast'), Markup.button.callback('❌ No', 'cancel_broadcast')]
+    ]));
+
+    return ctx.wizard.next();
   },
 
-  // Step 3: Handle execution
   async (ctx) => {
     const callbackQuery = ctx.callbackQuery;
     if (!callbackQuery || !('data' in callbackQuery)) return;
@@ -135,15 +123,21 @@ const step1 = new Scenes.WizardScene<BroadcastContext>(
 
     if (action !== 'confirm_broadcast') return;
 
-    await ctx.editMessageText('⏳ Sending multi-message broadcast...');
+    await ctx.editMessageText('⏳ Sending broadcast...');
 
     const state = ctx.wizard.state as BroadcastWizardState;
-    const students = await getAllStudents();
+    const memberships = await GroupMembership.find({ groupId: state.groupId, status: 'approved' }).populate('studentId');
+    const students = memberships.map(m => m.studentId as any);
 
-    // Create Broadcast record
+    const teacher = (ctx.state as any).teacher;
+    const group = await Group.findById(state.groupId);
+
     const broadcast = await createBroadcast({
-      teacherId: ctx.from?.id || 0,
-      items: state.items,
+      teacherId: teacher._id,
+      groupId: (group as any)._id,
+      type: state.type as any,
+      textContent: state.textContent,
+      fileId: state.fileId,
       sentAt: new Date(),
       totalSentCount: 0,
     });
@@ -163,37 +157,29 @@ const step1 = new Scenes.WizardScene<BroadcastContext>(
       if (sent) successCount++;
     }
 
-    // Update totalSentCount
     broadcast.totalSentCount = successCount;
     await broadcast.save();
 
-    // Build tracking summary
     const formattedDate = formatDate(new Date());
-    const firstItem = state.items[0];
-    const contentPreview = firstItem.type === 'text' ? (firstItem.textContent ?? '') : `[${firstItem.type}]`;
-    let preview = escapeHTML(contentPreview.slice(0, 50));
-    if (state.items.length > 1) {
-      preview += `\n<i>(+ ${state.items.length - 1} more messages)</i>`;
-    }
+    const contentText = state.type === 'text' ? (state.textContent ?? '') : `[${state.type?.toUpperCase()}] ${state.textContent || ''}`.trim();
 
     const summaryText =
-      `📢 <b>New Broadcast Sent</b>\n` +
-      `Time: ${formattedDate}\n\n` +
-      `${preview}\n\n` +
-      `📊 <b>Read by: 0 / ${successCount}</b>`;
+      `📢 Broadcasted new message\n` +
+      `To: ${(group as any).name}\n` +
+      `Sender: ${teacher.firstName} ${teacher.lastName ? teacher.lastName + ' ' : ''}(@${teacher.username || 'unknown'})\n\n` +
+      `${contentText}\n` +
+      `${formattedDate}\n\n` +
+      `📊 Stats:\n` +
+      `Read by: 0 / ${successCount}`;
 
     try {
-      const channelMsg = await ctx.telegram.sendMessage(TRACKING_CHANNEL_ID, summaryText, {
-        parse_mode: 'HTML',
-      });
-      await updateTrackingMessageId(broadcast._id, channelMsg.message_id);
+      const channelMsg = await ctx.telegram.sendMessage(TRACKING_CHANNEL_ID, summaryText);
+      await updateTrackingMessageId(broadcast._id as Types.ObjectId, channelMsg.message_id);
     } catch (err) {
       console.error('[broadcast] Failed to send tracking message:', err);
     }
 
-    await ctx.reply(`✅ Broadcast sent to <b>${successCount}</b> student(s)!`, {
-      parse_mode: 'HTML',
-    });
+    await ctx.reply(`✅ Broadcast sent to ${successCount} student(s)!`);
 
     return ctx.scene.leave();
   }

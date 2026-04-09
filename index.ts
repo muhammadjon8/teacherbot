@@ -16,9 +16,10 @@ async function main() {
   // Set up session middleware (required for WizardScene)
   bot.use(session());
 
-  // Register Scenes Stage with the broadcast wizard
+  // Register Scenes Stage with wizards
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  const stage = new Scenes.Stage<any>([broadcastWizard as any]);
+  const { createGroupWizard } = require('./src/bot/scenes/createGroupWizard');
+  const stage = new Scenes.Stage<any>([broadcastWizard as any, createGroupWizard as any]);
   bot.use(stage.middleware() as any);
 
   // Register handlers
