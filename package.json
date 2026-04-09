@@ -6,7 +6,8 @@
   "scripts": {
     "start": "ts-node index.ts",
     "dev": "nodemon index.ts",
-    "build": "tsc"
+    "build": "tsc",
+    "seed-teachers": "ts-node src/scripts/seedTeachers.ts"
   },
   "keywords": [],
   "author": "",

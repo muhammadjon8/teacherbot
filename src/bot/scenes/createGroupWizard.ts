@@ -1,5 +1,6 @@
 import { Scenes } from 'telegraf';
 import { Group } from '../../db/models/Group';
+import { Teacher } from '../../db/models/Teacher';
 
 export const createGroupWizard = new Scenes.WizardScene(
   'create-group-wizard',
@@ -19,7 +20,9 @@ export const createGroupWizard = new Scenes.WizardScene(
       return;
     }
 
-    const teacher = ctx.state.teacher; // from adminGuard
+    if (!ctx.from) return ctx.scene.leave();
+
+    const teacher = await Teacher.findOne({ telegramId: ctx.from.id });
     if (!teacher) {
       await ctx.reply('Error: Could not identify teacher context. Try sending /start again.');
       return ctx.scene.leave();

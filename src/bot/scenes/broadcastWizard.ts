@@ -5,6 +5,7 @@ import { sendBroadcastToStudent } from '../utils/sendBroadcast';
 import { TRACKING_CHANNEL_ID } from '../../config';
 import { Group } from '../../db/models/Group';
 import { GroupMembership } from '../../db/models/GroupMembership';
+import { BroadcastItem } from '../../db/models/Broadcast';
 import { Types } from 'mongoose';
 
 const formatDate = (date: Date) => {
@@ -20,9 +21,7 @@ const formatDate = (date: Date) => {
 
 interface BroadcastWizardState {
   groupId?: string;
-  type?: string;
-  textContent?: string;
-  fileId?: string;
+  items: BroadcastItem[];
 }
 
 type BroadcastContext = Context & {
@@ -39,6 +38,10 @@ const step1 = new Scenes.WizardScene<BroadcastContext>(
       return ctx.scene.leave();
     }
     
+    // Initialize items array
+    const state = ctx.wizard.state as BroadcastWizardState;
+    state.items = [];
+
     const groups = await Group.find({ teacherId: teacher._id });
     if (groups.length === 0) {
       await ctx.reply('You do not have any groups to broadcast to.');
@@ -58,7 +61,7 @@ const step1 = new Scenes.WizardScene<BroadcastContext>(
         const state = ctx.wizard.state as BroadcastWizardState;
         state.groupId = groupId;
         await ctx.answerCbQuery();
-        await ctx.editMessageText('Group selected. Now send the homework/reminder. You can send text, a photo, a PDF/document, or a voice message/audio.');
+        await ctx.editMessageText('Group selected. Now send your first message (text, photo, document, or audio). You can send multiple messages one by one.');
         return ctx.wizard.next();
       }
     }
@@ -66,6 +69,28 @@ const step1 = new Scenes.WizardScene<BroadcastContext>(
   },
 
   async (ctx) => {
+    const state = ctx.wizard.state as BroadcastWizardState;
+
+    if (ctx.callbackQuery && 'data' in ctx.callbackQuery) {
+      if (ctx.callbackQuery.data === 'finish_collection') {
+        await ctx.answerCbQuery();
+        if (!state.items || state.items.length === 0) {
+          await ctx.reply('You haven\'t sent any messages yet! Please send at least one.');
+          return;
+        }
+
+        const groupMemberships = await GroupMembership.find({ groupId: state.groupId, status: 'approved' });
+        
+        await ctx.reply(
+          `You have attached ${state.items.length} message(s).\n\nReady to send to ${groupMemberships.length} student(s)?`,
+          Markup.inlineKeyboard([
+            [Markup.button.callback('🚀 Confirm & Send', 'confirm_broadcast'), Markup.button.callback('❌ Cancel', 'cancel_broadcast')]
+          ])
+        );
+        return ctx.wizard.next();
+      }
+    }
+
     if ((ctx.message as any)?.text === '/cancel') {
       await ctx.reply('Broadcast cancelled.');
       return ctx.scene.leave();
@@ -74,39 +99,31 @@ const step1 = new Scenes.WizardScene<BroadcastContext>(
     const msg = ctx.message as Message;
     if (!msg) return;
 
-    const state = ctx.wizard.state as BroadcastWizardState;
-
+    let newItem: BroadcastItem | null = null;
     if ('text' in msg && msg.text) {
-      state.type = 'text';
-      state.textContent = msg.text;
+      newItem = { type: 'text', textContent: msg.text };
     } else if ('photo' in msg && msg.photo && msg.photo.length > 0) {
-      state.type = 'photo';
-      state.fileId = msg.photo[msg.photo.length - 1].file_id;
-      state.textContent = msg.caption;
+      newItem = { type: 'photo', fileId: msg.photo[msg.photo.length - 1].file_id, textContent: msg.caption };
     } else if ('document' in msg && msg.document) {
-      state.type = 'document';
-      state.fileId = msg.document.file_id;
-      state.textContent = msg.caption;
+      newItem = { type: 'document', fileId: msg.document.file_id, textContent: msg.caption };
     } else if ('audio' in msg && msg.audio) {
-      state.type = 'audio';
-      state.fileId = msg.audio.file_id;
-      state.textContent = msg.caption;
+      newItem = { type: 'audio', fileId: msg.audio.file_id, textContent: msg.caption };
     } else if ('voice' in msg && msg.voice) {
-      state.type = 'audio';
-      state.fileId = msg.voice.file_id;
-      state.textContent = msg.caption;
+      newItem = { type: 'audio', fileId: msg.voice.file_id, textContent: msg.caption };
     } else {
       await ctx.reply('❌ Unsupported message type. Please send text, photo, document, or audio.');
       return;
     }
 
-    const groupMemberships = await GroupMembership.find({ groupId: state.groupId, status: 'approved' });
-    
-    await ctx.reply(`Ready to send this message to ${groupMemberships.length} student(s)?`, Markup.inlineKeyboard([
-      [Markup.button.callback('✅ Yes', 'confirm_broadcast'), Markup.button.callback('❌ No', 'cancel_broadcast')]
-    ]));
-
-    return ctx.wizard.next();
+    if (newItem) {
+      state.items.push(newItem);
+      await ctx.reply(
+        `✅ Message ${state.items.length} received! Send another one, or click finish below.`,
+        Markup.inlineKeyboard([
+          [Markup.button.callback('🏁 Finish & Review', 'finish_collection')]
+        ])
+      );
+    }
   },
 
   async (ctx) => {
@@ -129,15 +146,19 @@ const step1 = new Scenes.WizardScene<BroadcastContext>(
     const memberships = await GroupMembership.find({ groupId: state.groupId, status: 'approved' }).populate('studentId');
     const students = memberships.map(m => m.studentId as any);
 
-    const teacher = (ctx.state as any).teacher;
+    if (!ctx.from) return ctx.scene.leave();
+    const { Teacher } = require('../../db/models/Teacher');
+    const teacher = await Teacher.findOne({ telegramId: ctx.from.id });
+    if (!teacher) {
+      await ctx.reply('Error: Could not identify teacher context.');
+      return ctx.scene.leave();
+    }
     const group = await Group.findById(state.groupId);
 
     const broadcast = await createBroadcast({
       teacherId: teacher._id,
       groupId: (group as any)._id,
-      type: state.type as any,
-      textContent: state.textContent,
-      fileId: state.fileId,
+      items: state.items,
       sentAt: new Date(),
       totalSentCount: 0,
     });
@@ -161,7 +182,12 @@ const step1 = new Scenes.WizardScene<BroadcastContext>(
     await broadcast.save();
 
     const formattedDate = formatDate(new Date());
-    const contentText = state.type === 'text' ? (state.textContent ?? '') : `[${state.type?.toUpperCase()}] ${state.textContent || ''}`.trim();
+    
+    const firstItem = state.items[0];
+    let contentText = firstItem.type === 'text' ? (firstItem.textContent ?? '') : `[${firstItem.type.toUpperCase()}] ${firstItem.textContent || ''}`.trim();
+    if (state.items.length > 1) {
+      contentText += `\n<i>(+ ${state.items.length - 1} more items)</i>`;
+    }
 
     const summaryText =
       `📢 Broadcasted new message\n` +
@@ -173,7 +199,9 @@ const step1 = new Scenes.WizardScene<BroadcastContext>(
       `Read by: 0 / ${successCount}`;
 
     try {
-      const channelMsg = await ctx.telegram.sendMessage(TRACKING_CHANNEL_ID, summaryText);
+      const channelMsg = await ctx.telegram.sendMessage(TRACKING_CHANNEL_ID, summaryText, {
+        parse_mode: 'HTML'
+      });
       await updateTrackingMessageId(broadcast._id as Types.ObjectId, channelMsg.message_id);
     } catch (err) {
       console.error('[broadcast] Failed to send tracking message:', err);

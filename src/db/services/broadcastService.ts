@@ -1,12 +1,10 @@
-import { Broadcast, IBroadcast, BroadcastType } from '../models/Broadcast';
+import { Broadcast, IBroadcast, BroadcastItem } from '../models/Broadcast';
 import { Types } from 'mongoose';
 
 interface CreateBroadcastData {
   teacherId: Types.ObjectId;
   groupId: Types.ObjectId;
-  type: BroadcastType;
-  textContent?: string;
-  fileId?: string;
+  items: BroadcastItem[];
   sentAt: Date;
   totalSentCount: number;
 }

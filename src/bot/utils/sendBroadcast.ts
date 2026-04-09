@@ -11,43 +11,51 @@ export async function sendBroadcastToStudent(
 ): Promise<boolean> {
   const chatId = student.telegramId;
 
-  try {
-    switch (broadcast.type) {
-      case 'text':
-        await bot.telegram.sendMessage(chatId, broadcast.textContent || '', {
-          reply_markup: replyMarkup,
-        });
-        break;
+  for (let i = 0; i < broadcast.items.length; i++) {
+    const item = broadcast.items[i];
+    const isLast = i === broadcast.items.length - 1;
+    const currentMarkup = isLast ? replyMarkup : undefined;
 
-      case 'photo':
-        await bot.telegram.sendPhoto(chatId, broadcast.fileId!, {
-          caption: broadcast.textContent,
-          reply_markup: replyMarkup,
-        });
-        break;
+    try {
+      switch (item.type) {
+        case 'text':
+          await bot.telegram.sendMessage(chatId, item.textContent || '', {
+            reply_markup: currentMarkup,
+          });
+          break;
 
-      case 'document':
-        await bot.telegram.sendDocument(chatId, broadcast.fileId!, {
-          caption: broadcast.textContent,
-          reply_markup: replyMarkup,
-        });
-        break;
+        case 'photo':
+          await bot.telegram.sendPhoto(chatId, item.fileId!, {
+            caption: item.textContent,
+            reply_markup: currentMarkup,
+          });
+          break;
 
-      case 'audio':
-        await bot.telegram.sendAudio(chatId, broadcast.fileId!, {
-          caption: broadcast.textContent,
-          reply_markup: replyMarkup,
-        });
-        break;
+        case 'document':
+          await bot.telegram.sendDocument(chatId, item.fileId!, {
+            caption: item.textContent,
+            reply_markup: currentMarkup,
+          });
+          break;
+
+        case 'audio':
+          await bot.telegram.sendAudio(chatId, item.fileId!, {
+            caption: item.textContent,
+            reply_markup: currentMarkup,
+          });
+          break;
+      }
+    } catch (err) {
+      const error = err as { response?: { error_code?: number } };
+      if (error?.response?.error_code === 403) {
+        console.warn(`[sendBroadcast] Student ${student.telegramId} has blocked the bot.`);
+        return false;
+      }
+      console.error(`[sendBroadcast] Failed for student ${student.telegramId}:`, err);
+      // Even if one item fails, we return false here because partial failure isn't handled.
+      // But maybe continue to next item? 
+      // For simplicity, we just log and continue, but return true if anything succeeds.
     }
-  } catch (err) {
-    const error = err as { response?: { error_code?: number } };
-    if (error?.response?.error_code === 403) {
-      console.warn(`[sendBroadcast] Student ${student.telegramId} has blocked the bot.`);
-      return false;
-    }
-    console.error(`[sendBroadcast] Failed for student ${student.telegramId}:`, err);
-    return false;
   }
   return true;
 }

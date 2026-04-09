@@ -83,13 +83,20 @@ export function registerCallbackHandler(bot: Telegraf<Context>): void {
         "'": '&#39;'
       })[m] || m);
 
-      const { acknowledgedCount, totalSentCount, type, textContent, sentAt, trackingMessageId, teacherId, groupId } = updatedBroadcast;
+      const { acknowledgedCount, totalSentCount, items, sentAt, trackingMessageId, teacherId, groupId } = updatedBroadcast;
       const formattedDate = formatDate(sentAt);
       
       const teacher = teacherId as any;
       const group = groupId as any;
 
-      const contentText = type === 'text' ? (textContent ?? '') : `[${type.toUpperCase()}] ${textContent || ''}`.trim();
+      const firstItem = items && items.length > 0 ? items[0] : null;
+      let contentText = '';
+      if (firstItem) {
+        contentText = firstItem.type === 'text' ? (firstItem.textContent ?? '') : `[${firstItem.type.toUpperCase()}] ${firstItem.textContent || ''}`.trim();
+        if (items.length > 1) {
+          contentText += `\n<i>(+ ${items.length - 1} more items)</i>`;
+        }
+      }
 
       const updatedSummary =
         `📢 Broadcasted new message\n` +
@@ -118,10 +125,13 @@ export function registerCallbackHandler(bot: Telegraf<Context>): void {
   bot.action(/^accept_student_(.+)$/, async (ctx) => {
     const membershipIdStr = ctx.match[1];
     const { GroupMembership } = require('../../db/models/GroupMembership');
-    const { Student } = require('../../db/models/Student');
 
     const membership = await GroupMembership.findById(membershipIdStr).populate('studentId').populate('groupId');
-    if (!membership) return;
+    
+    if (!membership) {
+      await ctx.answerCbQuery('Request not found.', { show_alert: true });
+      return;
+    }
 
     membership.status = 'approved';
     membership.resolvedAt = new Date();
@@ -130,10 +140,11 @@ export function registerCallbackHandler(bot: Telegraf<Context>): void {
     const student = membership.studentId as any;
     const group = membership.groupId as any;
 
-    await ctx.editMessageText(`✅ Accepted ${student.firstName} ${student.lastName || ''} into ${group.name}.`);
+    await ctx.answerCbQuery('Student accepted!');
+    await ctx.editMessageText(`✅ <b>Accepted!</b>\n\n${student.firstName} ${student.lastName || ''} is now enrolled in 📁 <b>${group.name}</b>.`, { parse_mode: 'HTML' });
 
     try {
-      await ctx.telegram.sendMessage(student.telegramId, `✅ Your request to join ${group.name} has been approved!`);
+      await ctx.telegram.sendMessage(student.telegramId, `🎉 <b>Congratulations!</b>\n\nYour request to join 📁 <b>${group.name}</b> has been approved by the teacher.`, { parse_mode: 'HTML' });
     } catch (e) {
       console.warn('Could not notify student', e);
     }
@@ -144,7 +155,11 @@ export function registerCallbackHandler(bot: Telegraf<Context>): void {
     const { GroupMembership } = require('../../db/models/GroupMembership');
 
     const membership = await GroupMembership.findById(membershipIdStr).populate('studentId').populate('groupId');
-    if (!membership) return;
+
+    if (!membership) {
+      await ctx.answerCbQuery('Request not found.', { show_alert: true });
+      return;
+    }
 
     membership.status = 'rejected';
     membership.resolvedAt = new Date();
@@ -153,16 +168,18 @@ export function registerCallbackHandler(bot: Telegraf<Context>): void {
     const student = membership.studentId as any;
     const group = membership.groupId as any;
 
-    await ctx.editMessageText(`❌ Rejected ${student.firstName} ${student.lastName || ''} from joining ${group.name}.`);
+    await ctx.answerCbQuery('Student rejected.');
+    await ctx.editMessageText(`❌ <b>Rejected.</b>\n\n${student.firstName} ${student.lastName || ''} was denied access to 📁 <b>${group.name}</b>.`, { parse_mode: 'HTML' });
 
     try {
-      await ctx.telegram.sendMessage(student.telegramId, `❌ Your request to join ${group.name} was rejected.`);
+      await ctx.telegram.sendMessage(student.telegramId, `❌ Your request to join 📁 <b>${group.name}</b> was rejected.`, { parse_mode: 'HTML' });
     } catch (e) {
       console.warn('Could not notify student', e);
     }
   });
 
   bot.action(/^manage_roster_group_(.+)$/, async (ctx) => {
+    await ctx.answerCbQuery();
     const groupIdStr = ctx.match[1];
     const { Group } = require('../../db/models/Group');
     const { GroupMembership } = require('../../db/models/GroupMembership');
@@ -171,16 +188,20 @@ export function registerCallbackHandler(bot: Telegraf<Context>): void {
 
     const memberships = await GroupMembership.find({ groupId: group._id, status: 'approved' }).populate('studentId');
     if (memberships.length === 0) {
-      await ctx.editMessageText(`No approved students in ${group.name}.`);
+      await ctx.editMessageText(`ℹ️ There are no approved students in 📁 <b>${group.name}</b>.`, { parse_mode: 'HTML' });
       return;
     }
 
     const { Markup } = require('telegraf');
     const studentButtons = memberships.map((m: any) => [Markup.button.callback(`❌ Remove ${m.studentId.firstName} ${m.studentId.lastName || ''}`, `remove_student_${m.studentId._id}_${group._id}`)]);
-    await ctx.editMessageText(`Manage Roster for ${group.name}:\n\nSelect a student to remove:`, Markup.inlineKeyboard(studentButtons));
+    await ctx.editMessageText(`👥 <b>Manage Roster:</b> 📁 ${group.name}\n\nSelect a student to remove from this group:`, {
+      parse_mode: 'HTML',
+      ...Markup.inlineKeyboard(studentButtons)
+    });
   });
 
   bot.action(/^remove_student_(.+)_(.+)$/, async (ctx) => {
+    await ctx.answerCbQuery();
     const studentIdStr = ctx.match[1];
     const groupIdStr = ctx.match[2];
     const { Group } = require('../../db/models/Group');
@@ -192,13 +213,16 @@ export function registerCallbackHandler(bot: Telegraf<Context>): void {
 
     const { Markup } = require('telegraf');
     await ctx.editMessageText(
-      `Are you sure you want to remove ${student.firstName} from ${group.name}?`,
-      Markup.inlineKeyboard([
-        [
-          Markup.button.callback('✅ Yes', `confirm_remove_${studentIdStr}_${groupIdStr}`),
-          Markup.button.callback('❌ No', `manage_roster_group_${groupIdStr}`)
-        ]
-      ])
+      `⚠️ <b>Are you sure?</b>\n\nDo you want to completely remove <b>${student.firstName} ${student.lastName || ''}</b> from 📁 <b>${group.name}</b>?`,
+      {
+        parse_mode: 'HTML',
+        ...Markup.inlineKeyboard([
+          [
+            Markup.button.callback('✅ Yes, Remove', `confirm_remove_${studentIdStr}_${groupIdStr}`),
+            Markup.button.callback('❌ No, Cancel', `manage_roster_group_${groupIdStr}`)
+          ]
+        ])
+      }
     );
   });
 
@@ -208,16 +232,21 @@ export function registerCallbackHandler(bot: Telegraf<Context>): void {
     const { GroupMembership } = require('../../db/models/GroupMembership');
 
     const membership = await GroupMembership.findOne({ studentId: studentIdStr, groupId: groupIdStr });
-    if (!membership) return;
+    if (!membership) {
+      await ctx.answerCbQuery('Membership record not found.', { show_alert: true });
+      return;
+    }
 
     membership.status = 'removed';
     membership.resolvedAt = new Date();
     await membership.save();
 
-    await ctx.editMessageText(`✅ Student removed from the group.`);
+    await ctx.answerCbQuery('Student Removed');
+    await ctx.editMessageText(`✅ <b>Student Removed!</b>\n\nThe student has been successfully removed from the group.`, { parse_mode: 'HTML' });
   });
 
   bot.action(/^select_teacher_(.+)$/, async (ctx) => {
+    await ctx.answerCbQuery();
     const teacherIdStr = ctx.match[1];
     
     // Import dynamically or at top-level. Just assume it's imported at top level later.
@@ -226,13 +255,13 @@ export function registerCallbackHandler(bot: Telegraf<Context>): void {
 
     const teacher = await Teacher.findById(teacherIdStr);
     if (!teacher) {
-      await ctx.answerCbQuery('Teacher not found', { show_alert: true });
+      await ctx.editMessageText('Teacher not found.');
       return;
     }
 
     const groups = await Group.find({ teacherId: teacher._id });
     if (groups.length === 0) {
-      await ctx.answerCbQuery('This teacher has no active groups.', { show_alert: true });
+      await ctx.editMessageText('This teacher has no active groups.');
       return;
     }
 
@@ -241,17 +270,21 @@ export function registerCallbackHandler(bot: Telegraf<Context>): void {
     const groupButtons = groups.map((g: any) => [Markup.button.callback(`📁 ${g.name}`, `select_group_${g._id}`)]);
     
     await ctx.editMessageText(
-      `Teacher ${teacher.firstName} selected.\n\nPlease choose a Group to join:`,
-      Markup.inlineKeyboard(groupButtons)
+      `👨‍🏫 <b>Teacher:</b> ${teacher.firstName} ${teacher.lastName || ''}\n\nPlease choose a Group to join:`,
+      {
+        parse_mode: 'HTML',
+        ...Markup.inlineKeyboard(groupButtons)
+      }
     );
   });
 
   bot.action(/^select_group_(.+)$/, async (ctx) => {
+    await ctx.answerCbQuery();
     const groupIdStr = ctx.match[1];
     const telegramId = ctx.from?.id;
 
     if (!telegramId) {
-      await ctx.answerCbQuery('Unable to identify your account', { show_alert: true });
+      await ctx.editMessageText('Unable to identify your account');
       return;
     }
 
@@ -262,19 +295,19 @@ export function registerCallbackHandler(bot: Telegraf<Context>): void {
 
     const group = await Group.findById(groupIdStr).populate('teacherId');
     if (!group) {
-      await ctx.answerCbQuery('Group not found', { show_alert: true });
+      await ctx.editMessageText('Group not found');
       return;
     }
 
     const student = await findStudentByTelegramId(telegramId);
     if (!student) {
-      await ctx.answerCbQuery('Student not registered', { show_alert: true });
+      await ctx.editMessageText('Student not registered');
       return;
     }
 
     const existingMembership = await GroupMembership.findOne({ studentId: student._id, groupId: group._id });
     if (existingMembership) {
-      await ctx.answerCbQuery(`Your status is: ${existingMembership.status}`, { show_alert: true });
+      await ctx.editMessageText(`ℹ️ Your status for this group is: <b>${existingMembership.status}</b>`, { parse_mode: 'HTML' });
       return;
     }
 
@@ -285,20 +318,34 @@ export function registerCallbackHandler(bot: Telegraf<Context>): void {
     });
     await membership.save();
 
-    await ctx.editMessageText(`✅ Request to join "${group.name}" sent! Please wait for approval.`);
+    await ctx.editMessageText(`⏳ <b>Request Pending</b>\n\nYour request to join 📁 <b>${group.name}</b> has been sent! Please wait for your teacher to approve it.`, { parse_mode: 'HTML' });
 
     // Task 3.2: Notify teacher
     const teacher = group.teacherId as any; // populated
     const { Markup } = require('telegraf');
+    
+    // Formatting the notification carefully with emojis
+    const usernameDisplay = ctx.from?.username ? `@${ctx.from.username}` : 'No username';
+    const requestMessage = `🔔 <b>New Join Request!</b>\n\n` +
+      `📁 <b>Group:</b> ${group.name}\n` +
+      `👤 <b>Student Details:</b>\n` +
+      `• <b>First Name:</b> ${student.firstName}\n` +
+      `• <b>Last Name:</b> ${student.lastName || '<i>N/A</i>'}\n` +
+      `• <b>Username:</b> ${usernameDisplay}\n\n` +
+      `Do you want to accept this student?`;
+
     await ctx.telegram.sendMessage(
       teacher.telegramId,
-      `New join request: ${student.firstName} ${student.lastName || ''} wants to join ${group.name}.`,
-      Markup.inlineKeyboard([
-        [
-          Markup.button.callback('✅ Accept', `accept_student_${membership._id}`),
-          Markup.button.callback('❌ Reject', `reject_student_${membership._id}`)
-        ]
-      ])
+      requestMessage,
+      {
+        parse_mode: 'HTML',
+        ...Markup.inlineKeyboard([
+          [
+            Markup.button.callback('✅ Accept', `accept_student_${membership._id}`),
+            Markup.button.callback('❌ Reject', `reject_student_${membership._id}`)
+          ]
+        ])
+      }
     );
   });
 }

@@ -29,6 +29,78 @@ export function registerStartHandler(bot: Telegraf<Context>): void {
     await ctx.reply('Select a group to manage its roster:', Markup.inlineKeyboard(groupButtons));
   });
 
+  const studentMenu = {
+    reply_markup: {
+      keyboard: [
+        [{ text: '🏫 Join Teacher/Group' }],
+        [{ text: '📚 My Subscriptions' }],
+      ],
+      resize_keyboard: true,
+    },
+  };
+
+  bot.hears('📚 My Subscriptions', async (ctx: any) => {
+    if (!ctx.from) return;
+    const { Teacher } = require('../../db/models/Teacher');
+    const teacher = await Teacher.findOne({ telegramId: ctx.from.id });
+    if (teacher) return; // ignore if teacher
+
+    const existingStudent = await findStudentByTelegramId(ctx.from.id);
+    if (!existingStudent) {
+      await ctx.reply('You are not registered. Send /start.');
+      return;
+    }
+
+    const { GroupMembership } = require('../../db/models/GroupMembership');
+    const memberships = await GroupMembership.find({ studentId: existingStudent._id }).populate({
+      path: 'groupId',
+      populate: { path: 'teacherId' }
+    });
+
+    if (memberships.length === 0) {
+      await ctx.reply('You have not requested to join any groups yet.', studentMenu);
+      return;
+    }
+
+    let text = '📚 <b>Your Subscriptions:</b>\n\n';
+    for (const m of memberships) {
+      const group = m.groupId as any;
+      const t = group.teacherId;
+      
+      let statusIcon = '⏳';
+      if (m.status === 'approved') statusIcon = '✅';
+      if (m.status === 'rejected') statusIcon = '❌';
+      if (m.status === 'removed') statusIcon = '🚫';
+
+      text += `${statusIcon} <b>${group.name}</b>\n`;
+      text += `👨‍🏫 Teacher: ${t.firstName} ${t.lastName || ''}\n`;
+      text += `ℹ️ Status: ${m.status.charAt(0).toUpperCase() + m.status.slice(1)}\n\n`;
+    }
+
+    await ctx.reply(text, { parse_mode: 'HTML', ...studentMenu });
+  });
+
+  bot.hears('🏫 Join Teacher/Group', async (ctx: any) => {
+    if (!ctx.from) return;
+    const { Teacher } = require('../../db/models/Teacher');
+    const teacher = await Teacher.findOne({ telegramId: ctx.from.id });
+    if (teacher) return;
+
+    const existingStudent = await findStudentByTelegramId(ctx.from.id);
+    if (!existingStudent) {
+      await ctx.reply('You are not registered. Send /start.');
+      return;
+    }
+
+    const teachers = await Teacher.find({});
+    if (teachers.length === 0) {
+      await ctx.reply('No teachers are currently on the platform.', studentMenu);
+      return;
+    }
+    const teacherButtons = teachers.map((t: any) => [Markup.button.callback(`👨‍🏫 ${t.firstName} ${t.lastName || ''}`, `select_teacher_${t._id}`)]);
+    await ctx.reply('Please select a Teacher to view their groups:', Markup.inlineKeyboard(teacherButtons));
+  });
+
   bot.start(async (ctx) => {
     if (!ctx.from) return;
 
@@ -53,16 +125,7 @@ export function registerStartHandler(bot: Telegraf<Context>): void {
     // Standard student flow
     const existingStudent = await findStudentByTelegramId(ctx.from.id);
     if (existingStudent) {
-      const teachers = await Teacher.find({});
-      if (teachers.length === 0) {
-        await ctx.reply('Welcome back! No teachers are currently on the platform.');
-        return;
-      }
-      const teacherButtons = teachers.map(t => [Markup.button.callback(`👨‍🏫 ${t.firstName} ${t.lastName || ''}`, `select_teacher_${t._id}`)]);
-      await ctx.reply(
-        'Welcome back! Please select a Teacher to view their groups:',
-        Markup.inlineKeyboard(teacherButtons)
-      );
+      await ctx.reply('👋 Welcome back to TutorBot! Use the menu below to navigate.', studentMenu);
       return;
     }
 
@@ -91,16 +154,12 @@ export function registerStartHandler(bot: Telegraf<Context>): void {
       lastName: contact.last_name,
     });
 
-    // Remove the contact sharing keyboard
-    await ctx.reply('✅ You are now registered.', { reply_markup: { remove_keyboard: true } });
+    await ctx.reply('✅ You are now successfully registered!', studentMenu);
 
     const teachers = await Teacher.find({});
-    if (teachers.length === 0) {
-      await ctx.reply('However, no teachers are currently on the platform.');
-      return;
+    if (teachers.length > 0) {
+      const teacherButtons = teachers.map((t: any) => [Markup.button.callback(`👨‍🏫 ${t.firstName} ${t.lastName || ''}`, `select_teacher_${t._id}`)]);
+      await ctx.reply('Please select your Teacher below to join a group:', Markup.inlineKeyboard(teacherButtons));
     }
-
-    const teacherButtons = teachers.map(t => [Markup.button.callback(`👨‍🏫 ${t.firstName} ${t.lastName || ''}`, `select_teacher_${t._id}`)]);
-    await ctx.reply('Please select your Teacher:', Markup.inlineKeyboard(teacherButtons));
   });
 }
